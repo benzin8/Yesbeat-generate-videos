@@ -16,7 +16,7 @@ if exist ".venv\Scripts\python.exe" goto :venv_ready
 call :find_python
 if defined PY_EXE goto :create_venv
 
-echo [INFO] Python 3.10+ not found. Downloading Python from python.org...
+echo [INFO] Python 3.10+ not found. Downloading Python from GitHub or python.org...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install_python.ps1"
 if errorlevel 1 (
     echo [ERROR] Automatic Python installation failed. See the message above.

@@ -3,6 +3,31 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $installer = $null
 
+function Receive-PythonInstaller {
+    param([string]$Destination)
+    $sources = @(
+        'https://github.com/benzin8/Yesbeat-generate-videos/releases/download/python-3.12.10/python-3.12.10-amd64.exe',
+        'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe'
+    )
+    foreach ($source in $sources) {
+        Write-Host "[Python] Downloading: $source"
+        # curl uses the machine's native network stack; Windows PowerShell may
+        # fail on the same connection because of proxy or TLS differences.
+        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+            & curl.exe -fL --connect-timeout 15 --max-time 180 --retry 1 --retry-delay 2 -o $Destination $source
+            if ($LASTEXITCODE -eq 0) { return }
+            Write-Host '[Python] curl failed; trying Windows PowerShell...'
+        }
+        try {
+            Invoke-WebRequest -Uri $source -OutFile $Destination -UseBasicParsing -TimeoutSec 180
+            return
+        } catch {
+            Write-Host "[Python] Download failed: $($_.Exception.Message)"
+        }
+    }
+    throw 'Cannot download Python from GitHub or python.org. Check your connection, proxy or VPN, then run setup again.'
+}
+
 try {
     if (-not [Environment]::Is64BitOperatingSystem) {
         throw 'YESBEAT requires 64-bit Windows for PySide6.'
@@ -13,9 +38,7 @@ try {
     $log = Join-Path $runtimeRoot 'python-install.log'
     New-Item -ItemType Directory -Path $runtimeRoot -Force | Out-Null
     $installer = Join-Path ([IO.Path]::GetTempPath()) ('yesbeat-python-' + [guid]::NewGuid().ToString('N') + '.exe')
-    $url = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe'
-    Write-Host '[Python] Downloading official Python 3.12.10 installer...'
-    Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
+    Receive-PythonInstaller -Destination $installer
     $signature = Get-AuthenticodeSignature -LiteralPath $installer
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Python Software Foundation(?:,|$)') {
         throw 'Python installer signature verification failed.'
