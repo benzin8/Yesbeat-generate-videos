@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -54,6 +54,8 @@ class FxPreset:
     rgb_split_px: int
     card_float_px: float
     glare_strength: float
+    style: str = "club"
+    description: str = "Световые лучи, басовые волны и объёмные частицы."
 
 
 FX_PRESETS: dict[str, FxPreset] = {
@@ -94,6 +96,23 @@ FX_PRESETS: dict[str, FxPreset] = {
         glare_strength=0.35,
     ),
 }
+
+# Each mode adds its own geometry/motion, rather than only changing intensity.
+for _key, _name, _description, _overrides in (
+    ("lasers", "Лазерный рейв", "Веера лазеров сканируют сцену и раскрываются на басах.",
+     dict(beams_strength=0.0, shockwave_strength=0.0, particles_count=18, floor_eq_strength=0.6)),
+    ("orbit", "Спектральная орбита", "Круговой спектр, вращающиеся дуги и световые спутники.",
+     dict(beams_strength=0.0, shockwave_strength=0.0, particles_count=16, floor_eq_strength=0.0)),
+    ("aurora", "Северное сияние", "Плавные световые ленты, волны цвета и мягкое движение камеры.",
+     dict(zoom_strength=0.3, beams_strength=0.0, shockwave_strength=0.0, particles_count=24, floor_eq_strength=0.0, rgb_split_px=0, card_float_px=3.0)),
+    ("warp", "Гиперпространство", "Звёздные шлейфы летят из глубины, ускоряясь на ударах.",
+     dict(beams_strength=0.0, shockwave_strength=0.4, particles_count=0, floor_eq_strength=0.0)),
+    ("synthwave", "Ретро-синтвейв", "Бегущая неоновая сетка и полосатое солнце в стиле ретрофутуризма.",
+     dict(zoom_strength=0.4, beams_strength=0.0, shockwave_strength=0.0, particles_count=10, floor_eq_strength=0.35, rgb_split_px=0)),
+    ("glitch", "Цифровой глитч", "Ритмичные сдвиги фрагментов, RGB-разделение и цифровые штрихи.",
+     dict(zoom_strength=0.6, beams_strength=0.0, shockwave_strength=0.0, particles_count=0, rgb_split_px=9, floor_eq_strength=0.85)),
+):
+    FX_PRESETS[_key] = replace(FX_PRESETS["max"], name=_name, style=_key, description=_description, **_overrides)
 
 
 def find_ffmpeg() -> str:
@@ -408,6 +427,99 @@ def _build_floor_eq_rgba(bands_44: np.ndarray, primary: tuple[int, int, int], se
     return np.asarray(img, dtype=np.uint8)
 
 
+def _draw_style_fx(
+    draw: ImageDraw.ImageDraw, t: float, bass: float, high: float,
+    bands: np.ndarray, primary: tuple[int, int, int], secondary: tuple[int, int, int],
+    style: str,
+) -> None:
+    """Draw at quarter resolution; the cover and timer are composited later."""
+    colors = (primary, secondary, (100, 235, 255))
+    energy = 0.35 + 0.65 * bass
+    if style == "lasers":
+        for side, origin in enumerate(((45, 28), (285, 24))):
+            for ray in range(9):
+                angle = 0.3 + ray * 0.14 + math.sin(t * 0.7 + side * 2.0) * 0.4
+                spread = 90 + 140 * energy
+                end = (origin[0] + math.cos(angle + side * 0.8) * spread,
+                       origin[1] + math.sin(angle + side * 0.8) * 310)
+                draw.line([origin, end], fill=(*colors[(ray + side) % 3], int(85 + 120 * energy)), width=1)
+        y = 110 + 65 * math.sin(t * 0.65)
+        draw.line([(0, y), (FX_W, y + 22)], fill=(*secondary, int(75 + 100 * high)), width=1)
+    elif style == "orbit":
+        cx, cy = 162, 137
+        radius = 52 + 13 * bass
+        for i in range(88):
+            angle = i * math.tau / 88 + t * 0.16
+            height = 5 + float(bands[(i * len(bands) // 88) % len(bands)]) * 33
+            start = (cx + math.cos(angle) * radius, cy + math.sin(angle) * radius)
+            end = (cx + math.cos(angle) * (radius + height), cy + math.sin(angle) * (radius + height))
+            draw.line([start, end], fill=(*colors[i // 30 % 3], 205), width=2)
+        for i in range(3):
+            r = radius - 12 + i * 18
+            angle = t * (35 + i * 17) + i * 120
+            draw.arc((cx-r, cy-r, cx+r, cy+r), angle, angle+75, fill=(*colors[i], 180), width=2)
+            a = math.radians(angle)
+            x, y = cx + math.cos(a) * r, cy + math.sin(a) * r
+            draw.ellipse((x-2, y-2, x+2, y+2), fill=(*colors[i], 245))
+    elif style == "aurora":
+        for ribbon in range(5):
+            points = []
+            for x in range(-10, FX_W + 11, 8):
+                y = 58 + ribbon * 22 + math.sin(x * 0.012 + t * 0.42 + ribbon * 0.7) * (22 + bass * 12)
+                y += math.sin(x * 0.026 - t * 0.3) * 12
+                points.append((x, y))
+            width = 8 + ribbon * 2 + high * 4
+            polygon = points + [(x, y + width) for x, y in reversed(points)]
+            draw.polygon(polygon, fill=(*colors[ribbon % 3], 68 + int(55 * energy)))
+            draw.line(points, fill=(*colors[ribbon % 3], 115), width=1)
+    elif style == "warp":
+        # Fixed low-discrepancy star seeds keep motion deterministic at any fps.
+        cx, cy = 164, 135
+        for i in range(90):
+            angle = i * 2.39996323
+            depth = (i * 0.61803399 + t * 0.19) % 1.0
+            radius = 8 + depth ** 2 * 350 * (1 + bass * 0.12)
+            tail = max(3, depth * (8 + 27 * bass + 8 * high))
+            x, y = cx + math.cos(angle) * radius, cy + math.sin(angle) * radius * 0.75
+            x0, y0 = cx + math.cos(angle) * (radius-tail), cy + math.sin(angle) * (radius-tail) * 0.75
+            draw.line([(x0, y0), (x, y)], fill=(*colors[i % 3], int(45 + 185 * depth)), width=1 if depth < 0.7 else 2)
+    elif style == "synthwave":
+        horizon = 150
+        for i in range(-7, 9):
+            draw.line([(164 + i * 9, horizon), (164 + i * 65, FX_H)], fill=(*primary, 130), width=1)
+        for i in range(13):
+            depth = ((i / 13 + t * 0.17) % 1.0) ** 2
+            y = horizon + depth * (FX_H - horizon)
+            draw.line([(0, y), (FX_W, y)], fill=(*secondary, int(60 + depth * 125)), width=1)
+        radius = 40 + bass * 7
+        for i in range(13):
+            y = -radius + (i + 0.5) * 2 * radius / 13
+            half = math.sqrt(max(0, radius * radius - y * y))
+            draw.line([(164-half, 93+y), (164+half, 93+y)], fill=(*colors[i % 2], 170), width=3)
+    elif style == "glitch":
+        tick = int(t * 9)
+        for i in range(17):
+            x = (i * 79 + tick * 31) % FX_W
+            y = (i * 47 + tick * 13) % FX_H
+            width = 5 + (i * 17 % 42) * energy
+            draw.line([(x, y), (x+width, y)], fill=(*colors[i % 3], int(65 + 120 * high)), width=1)
+        for y in range(0, FX_H, 9):
+            draw.line([(0, y), (FX_W, y)], fill=(*primary, 22), width=1)
+
+
+def _apply_glitch_slices(frame: np.ndarray, t: float, bass: float) -> None:
+    """Small rhythmic horizontal displacements on the background only."""
+    if bass < 0.5:
+        return
+    tick = int(t * 8)
+    if tick % 4 == 3:
+        return
+    for i in range(4):
+        y = (tick * 83 + i * 227) % (frame.shape[0] - 25)
+        shift = int((8 + bass * 30) * (1 if (i + tick) % 2 else -1))
+        frame[y:y+12+i*3] = np.roll(frame[y:y+12+i*3], shift, axis=1)
+
+
 def _render_fx_glow_layer(
     t_sec: float,
     bass: float,
@@ -416,6 +528,7 @@ def _render_fx_glow_layer(
     particles: _ParticleSystem | None,
     scene: PreparedScene,
     preset: FxPreset,
+    bands_44: np.ndarray,
 ) -> np.ndarray:
     """Renders sweeping club spotlights, speaker shockwaves, and luminous bokeh on 480x270 additive layer."""
     fx_img = Image.new("RGBA", (FX_W, FX_H), (0, 0, 0, 0))
@@ -469,10 +582,18 @@ def _render_fx_glow_layer(
     if particles is not None and preset.particles_count > 0:
         particles.draw(draw, t_sec, bass, high)
 
+    _draw_style_fx(draw, t_sec, bass, high, bands_44, p_rgb, s_rgb, preset.style)
+
     # Soft optical blur on quarter-res -> dreamy cinema glow when upscaled 4x!
     fx_blurred = fx_img.filter(ImageFilter.GaussianBlur(radius=3.2))
     fx_rgb = Image.new("RGB", (FX_W, FX_H), (0, 0, 0))
     fx_rgb.paste(fx_blurred, (0, 0), fx_blurred)
+    if preset.style != "club":
+        # Preserve the sharp laser/spectrum cores while retaining optical glow.
+        core = Image.new("RGB", (FX_W, FX_H), (0, 0, 0))
+        core.paste(fx_img, (0, 0), fx_img)
+        combined = np.asarray(fx_rgb, dtype=np.uint16) + np.asarray(core, dtype=np.uint16) * 2 // 5
+        return np.minimum(combined, 255).astype(np.uint8)
     return np.asarray(fx_rgb, dtype=np.uint8)
 
 
@@ -520,6 +641,9 @@ def _compose_frame(
     pan_y = math.cos(t_sec * 0.42) * 10.0 * preset.zoom_strength
     frame = _sample_zoomed_bg(scene.bg_padded_rgb, zoom, pan_x, pan_y)
 
+    if preset.style == "glitch":
+        _apply_glitch_slices(frame, t_sec, bass)
+
     # 2. Punchy RGB chromatic split on heavy bass kicks
     if preset.rgb_split_px > 0 and bass > 0.62:
         shift = max(1, int(round(((bass - 0.62) / 0.38) * preset.rgb_split_px)))
@@ -528,7 +652,7 @@ def _compose_frame(
     # 3. Combine half-res optical bloom + card halo + quarter-res dynamic FX (beams, shockwaves, bokeh)
     bloom_q = int(round((0.18 + 0.72 * bass) * preset.bloom_strength * 256.0))
     halo_q = int(round((0.25 + 0.65 * bass * max(0.3, preset.bloom_strength)) * 256.0))
-    fx_q = _render_fx_glow_layer(t_sec, bass, high, rings, particles, scene, preset)
+    fx_q = _render_fx_glow_layer(t_sec, bass, high, rings, particles, scene, preset, bands_44)
     # Fast 2x upscale of already-blurred quarter-res FX -> half-res (540x960)
     fx_half = fx_q.repeat(2, axis=0).repeat(2, axis=1).astype(np.uint16)
 

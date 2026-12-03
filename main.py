@@ -140,7 +140,7 @@ class GenerationWorker(QThread):
             (OUTPUT_DIR / f"{stem}_template.json").write_text(
                 json.dumps({"name": self.template_name, "prompt": self.prompt,
                             "mix": self.mix.title, "use_ai": self.use_ai,
-                            "force_new_ai": self.force_new_ai}, ensure_ascii=False, indent=2),
+                            "force_new_ai": self.force_new_ai, "effects": self.fx_level}, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
 
@@ -355,9 +355,14 @@ class MainWindow(QMainWindow):
         self.fx_combo = QComboBox()
         for key, preset in FX_PRESETS.items():
             self.fx_combo.addItem(preset.name, key)
+            self.fx_combo.setItemData(self.fx_combo.count() - 1, preset.description, Qt.ItemDataRole.ToolTipRole)
         self.fx_combo.currentIndexChanged.connect(self._on_fx_changed)
         fx_row.addWidget(self.fx_combo, 1)
         left.addLayout(fx_row)
+        self.fx_hint_label = QLabel(FX_PRESETS["max"].description)
+        self.fx_hint_label.setWordWrap(True)
+        self.fx_hint_label.setStyleSheet("color: #8b94ab; font-size: 11px;")
+        left.addWidget(self.fx_hint_label)
 
         # AI Scene Prompt
         lbl_ai = QLabel("ПРОМПТ ИИ-СЦЕНЫ (PROJECTSFLOW)")
@@ -549,6 +554,8 @@ class MainWindow(QMainWindow):
                 self.btn_toggle_play.setEnabled(True)
 
     def _on_fx_changed(self) -> None:
+        key = str(self.fx_combo.currentData() or "max")
+        self.fx_hint_label.setText(FX_PRESETS[key].description)
         if self.current_mix:
             self._sync_mix_ui(self.current_mix, reset_prompt=False)
 
@@ -673,7 +680,7 @@ class MainWindow(QMainWindow):
         os.startfile(str(OUTPUT_DIR))
 
 
-def run_cli(duration_sec: int, limit: int, force_ai: bool, use_ai: bool = True) -> None:
+def run_cli(duration_sec: int, limit: int, force_ai: bool, use_ai: bool = True, fx_level: str = "max") -> None:
     mixes = discover_Preset_mixes(PROJECT_ROOT)[:limit]
     if not mixes:
         raise RuntimeError("В папке samples/ не найдено миксов.")
@@ -711,7 +718,7 @@ def run_cli(duration_sec: int, limit: int, force_ai: bool, use_ai: bool = True) 
             audio_path=m.audio_path,
             output_mp4=out_mp4,
             duration_sec=float(duration_sec),
-            fx_level="max",
+            fx_level=fx_level,
             on_progress=lambda msg, pct: print(f"  [{pct:3d}%] {msg}", flush=True),
         )
         print(f"Готово: {out_mp4}", flush=True)
@@ -724,10 +731,12 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=2, help="Сколько сэмпл-миксов обработать в CLI")
     parser.add_argument("--force-ai", action="store_true", help="Перегенерировать ИИ-фон заново")
     parser.add_argument("--no-ai", action="store_true", help="Рендер без ожидания внешней очереди ИИ")
+    parser.add_argument("--effects", choices=tuple(FX_PRESETS), default="max", help="Стиль видеоэффектов")
     args = parser.parse_args()
 
     if args.cli:
-        run_cli(duration_sec=args.duration, limit=args.limit, force_ai=args.force_ai, use_ai=not args.no_ai)
+        run_cli(duration_sec=args.duration, limit=args.limit, force_ai=args.force_ai,
+                use_ai=not args.no_ai, fx_level=args.effects)
         return
 
     app = QApplication(sys.argv)
