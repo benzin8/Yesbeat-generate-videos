@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shutil
 import sys
 import traceback
+import uuid
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QUrl, Qt, Signal
@@ -21,6 +25,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
@@ -35,7 +40,8 @@ try:
 except Exception:
     HAS_MULTIMEDIA = False
 
-from yb_video.image_api import DEFAULT_API_URL, ProjectsFlowImageClient
+from yb_video.image_api import DEFAULT_API_URL, ProjectsFlowImageClient, discover_tokens
+from yb_video.scene_templates import generate_scene_template
 from yb_video.mix_loader import MixInfo, discover_Preset_mixes, load_mix_from_folder
 from yb_video.scene_composer import (
     build_scene_prompt,
@@ -104,6 +110,7 @@ class GenerationWorker(QThread):
         use_ai: bool,
         force_new_ai: bool,
         fx_level: str = "max",
+        template_name: str = "Свой промпт",
     ) -> None:
         super().__init__()
         self.mix = mix
@@ -113,6 +120,7 @@ class GenerationWorker(QThread):
         self.use_ai = use_ai
         self.force_new_ai = force_new_ai
         self.fx_level = fx_level
+        self.template_name = template_name
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -124,9 +132,17 @@ class GenerationWorker(QThread):
     def run(self) -> None:
         try:
             OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-            bg_path = OUTPUT_DIR / f"{self.mix.slug}_ai_bg.png"
+            run_id = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
+            stem = f"{self.mix.slug}_{self.duration_sec}s_{run_id}"
+            bg_path = OUTPUT_DIR / f"{stem}_ai_bg.png"
             preview_path = OUTPUT_DIR / f"{self.mix.slug}_preview.png"
-            video_path = OUTPUT_DIR / f"{self.mix.slug}_{self.duration_sec}s.mp4"
+            video_path = OUTPUT_DIR / f"{stem}.mp4"
+            (OUTPUT_DIR / f"{stem}_template.json").write_text(
+                json.dumps({"name": self.template_name, "prompt": self.prompt,
+                            "mix": self.mix.title, "use_ai": self.use_ai,
+                            "force_new_ai": self.force_new_ai}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
 
             actual_bg: Path | None = None
             if self.use_ai:
@@ -135,9 +151,9 @@ class GenerationWorker(QThread):
                     self.progress.emit("Используем готовый ИИ-фон…", 8)
                     actual_bg = existing_bg
                 else:
-                    client = ProjectsFlowImageClient(DEFAULT_API_URL)
                     self.progress.emit("Запрос ИИ-оформления в ProjectsFlow…", 4)
                     try:
+                        client = ProjectsFlowImageClient(DEFAULT_API_URL)
                         actual_bg = client.generate_image(
                             prompt=self.prompt,
                             out_path=bg_path,
@@ -147,11 +163,14 @@ class GenerationWorker(QThread):
                             on_progress=lambda msg: self.progress.emit(msg, 8),
                             is_cancelled=self.is_cancelled,
                         )
+                        shutil.copyfile(actual_bg, OUTPUT_DIR / f"{self.mix.slug}_ai_bg.png")
                     except InterruptedError:
                         raise
                     except Exception as ai_exc:
+                        if self.force_new_ai:
+                            raise RuntimeError(f"Не удалось создать новый ИИ-фон: {ai_exc}") from ai_exc
                         self.progress.emit(f"Очередь ИИ недоступна ({ai_exc}), используем студийный фон…", 10)
-                        actual_bg = None
+                        actual_bg = existing_bg
 
             self.progress.emit("Сборка композиции с обложкой и светом…", 12)
             scene = prepare_scene(actual_bg, self.mix.cover_path, preview_save_path=preview_path)
@@ -183,6 +202,7 @@ class MainWindow(QMainWindow):
         self.current_mix: MixInfo | None = None
         self.last_video_path: Path | None = None
         self.worker: GenerationWorker | None = None
+        self.template_name = "Исходный шаблон"
 
         self._apply_theme()
         self._build_ui()
@@ -352,12 +372,23 @@ class MainWindow(QMainWindow):
         self.regen_ai_cb.setChecked(False)
         left.addWidget(self.regen_ai_cb)
 
+        self.btn_new_template = QPushButton("Новый шаблон · автопромпт")
+        self.btn_new_template.clicked.connect(self._new_scene_template)
+        left.addWidget(self.btn_new_template)
+        self.auto_template_cb = QCheckBox("Новый шаблон перед каждым видео")
+        self.auto_template_cb.setToolTip("Автоматически менять промпт и генерировать новый ИИ-фон. Нужен токен ProjectsFlow.")
+        left.addWidget(self.auto_template_cb)
+        self.template_label = QLabel("Шаблон: исходный")
+        self.template_label.setWordWrap(True)
+        left.addWidget(self.template_label)
+
         self.prompt_edit = QPlainTextEdit()
         self.prompt_edit.setFixedHeight(86)
         left.addWidget(self.prompt_edit)
 
         api_row = QHBoxLayout()
         self.quota_label = QLabel("ProjectsFlow API: проверка…")
+        self.quota_label.setWordWrap(True)
         self.quota_label.setStyleSheet("color: #6f7a92; font-size: 11px;")
         api_row.addWidget(self.quota_label, 1)
         btn_tok = QPushButton("Токен…")
@@ -371,6 +402,7 @@ class MainWindow(QMainWindow):
         left.addStretch(1)
 
         self.status_label = QLabel("Готов к созданию видео")
+        self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet("color: #9aa5be; font-size: 12px;")
         left.addWidget(self.status_label)
 
@@ -397,7 +429,12 @@ class MainWindow(QMainWindow):
         left_widget = QWidget()
         left_widget.setFixedWidth(360)
         left_widget.setLayout(left)
-        layout.addWidget(left_widget)
+        controls_scroll = QScrollArea()
+        controls_scroll.setWidgetResizable(True)
+        controls_scroll.setFixedWidth(384)
+        controls_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        controls_scroll.setWidget(left_widget)
+        layout.addWidget(controls_scroll)
 
         # --- Right 16:9 Stage (Image Preview + Built-in Video Player) ---
         right = QVBoxLayout()
@@ -435,16 +472,31 @@ class MainWindow(QMainWindow):
         layout.addLayout(right, 1)
 
     def _refresh_quota_label(self) -> None:
+        if not discover_tokens():
+            self.quota_label.setText("Без токена доступны готовые фоны. Для новых — «Токен…».")
+            return
         try:
             client = ProjectsFlowImageClient(DEFAULT_API_URL)
             q = client.get_quota()
             self.quota_label.setText(f"ProjectsFlow API подключен • доступно: {q.remaining}")
         except Exception:
-            self.quota_label.setText("ProjectsFlow API: нет токена (нажмите «Токен…»)")
+            self.quota_label.setText("ProjectsFlow API недоступен. Проверьте соединение и токен.")
+
+    def _new_scene_template(self) -> None:
+        if not self.current_mix:
+            return
+        template = generate_scene_template(
+            self.current_mix.section_name, self.current_mix.bpm_label,
+            extract_cover_palette(self.current_mix.cover_path), self.template_name,
+        )
+        self.template_name = template.name
+        self.template_label.setText(f"Шаблон: {template.name}")
+        self.prompt_edit.setPlainText(template.prompt)
+        self.use_ai_cb.setChecked(True)
+        self.regen_ai_cb.setChecked(True)
+        self.status_label.setText("Промпт готов. Новый фон появится после генерации видео; нужен токен ProjectsFlow.")
 
     def _configure_token(self) -> None:
-        import json
-
         tok, ok = QInputDialog.getText(
             self,
             "Токен ProjectsFlow",
@@ -466,13 +518,16 @@ class MainWindow(QMainWindow):
         self.current_mix = mix
         self._sync_mix_ui(mix)
 
-    def _sync_mix_ui(self, mix: MixInfo) -> None:
+    def _sync_mix_ui(self, mix: MixInfo, reset_prompt: bool = True) -> None:
         if self.player:
             self.player.stop()
         self.stage_stack.setCurrentIndex(0)
 
-        palette = extract_cover_palette(mix.cover_path)
-        self.prompt_edit.setPlainText(build_scene_prompt(mix.section_name, mix.bpm_label, palette))
+        if reset_prompt:
+            palette = extract_cover_palette(mix.cover_path)
+            self.prompt_edit.setPlainText(build_scene_prompt(mix.section_name, mix.bpm_label, palette))
+            self.template_name = "Исходный шаблон"
+            self.template_label.setText("Шаблон: исходный")
         self.meta_label.setText(f"Аудио: {mix.audio_path.name}\nОбложка: {mix.cover_path.name}")
 
         cached_bg = _find_bundled_or_cached_bg(mix)
@@ -485,8 +540,9 @@ class MainWindow(QMainWindow):
         Image.fromarray(render_single_preview_frame(scene, fx_level=fx_key), mode="RGB").save(preview_png, format="PNG")
         self.preview_label.set_image(preview_png)
 
-        existing_mp4 = OUTPUT_DIR / f"{mix.slug}_{int(self.dur_combo.currentData())}s.mp4"
-        if existing_mp4.is_file():
+        videos = list(OUTPUT_DIR.glob(f"{mix.slug}_{int(self.dur_combo.currentData())}s*.mp4"))
+        if videos:
+            existing_mp4 = max(videos, key=lambda p: p.stat().st_mtime_ns)
             self.last_video_path = existing_mp4
             self.btn_play_ext.setEnabled(True)
             if HAS_MULTIMEDIA:
@@ -494,7 +550,7 @@ class MainWindow(QMainWindow):
 
     def _on_fx_changed(self) -> None:
         if self.current_mix:
-            self._sync_mix_ui(self.current_mix)
+            self._sync_mix_ui(self.current_mix, reset_prompt=False)
 
     def _pick_mix_folder(self) -> None:
         start_dir = r"D:\_pub" if Path(r"D:\_pub").is_dir() else str(PROJECT_ROOT)
@@ -535,6 +591,18 @@ class MainWindow(QMainWindow):
         if not self.current_mix:
             return
 
+        if self.auto_template_cb.isChecked():
+            self._new_scene_template()
+        needs_new_bg = self.use_ai_cb.isChecked() and (
+            self.regen_ai_cb.isChecked() or _find_bundled_or_cached_bg(self.current_mix) is None
+        )
+        if needs_new_bg and not discover_tokens():
+            self.status_label.setText(
+                "Для нового ИИ-фона нажмите «Токен…». Для готового фона снимите "
+                "«Перегенерировать» и «Новый шаблон перед каждым видео»."
+            )
+            return
+
         if self.player:
             self.player.stop()
         self.stage_stack.setCurrentIndex(0)
@@ -547,6 +615,7 @@ class MainWindow(QMainWindow):
             use_ai=self.use_ai_cb.isChecked(),
             force_new_ai=self.regen_ai_cb.isChecked(),
             fx_level=str(self.fx_combo.currentData() or "max"),
+            template_name=self.template_name,
         )
         self.worker.progress.connect(self._on_worker_progress)
         self.worker.preview_ready.connect(lambda p: self.preview_label.set_image(Path(p)))
