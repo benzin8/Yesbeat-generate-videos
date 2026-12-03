@@ -41,7 +41,7 @@ except Exception:
     HAS_MULTIMEDIA = False
 
 from yb_video.image_api import DEFAULT_API_URL, ProjectsFlowImageClient, discover_tokens
-from yb_video.scene_templates import generate_scene_template
+from yb_video.scene_templates import ART_DIRECTIONS, generate_scene_template
 from yb_video.mix_loader import MixInfo, discover_Preset_mixes, load_mix_from_folder
 from yb_video.scene_composer import (
     build_scene_prompt,
@@ -377,6 +377,13 @@ class MainWindow(QMainWindow):
         self.regen_ai_cb.setChecked(False)
         left.addWidget(self.regen_ai_cb)
 
+        self.visual_style_combo = QComboBox()
+        self.visual_style_combo.addItem("Стиль: каждый раз другой", None)
+        for key, (name, *_rest) in ART_DIRECTIONS.items():
+            self.visual_style_combo.addItem(name, key)
+        self.visual_style_combo.addItem("Неоновые студии", "studio")
+        self.visual_style_combo.currentIndexChanged.connect(self._new_scene_template)
+        left.addWidget(self.visual_style_combo)
         self.btn_new_template = QPushButton("Новый шаблон · автопромпт")
         self.btn_new_template.clicked.connect(self._new_scene_template)
         left.addWidget(self.btn_new_template)
@@ -493,6 +500,7 @@ class MainWindow(QMainWindow):
         template = generate_scene_template(
             self.current_mix.section_name, self.current_mix.bpm_label,
             extract_cover_palette(self.current_mix.cover_path), self.template_name,
+            style_key=self.visual_style_combo.currentData(),
         )
         self.template_name = template.name
         self.template_label.setText(f"Шаблон: {template.name}")
@@ -529,10 +537,13 @@ class MainWindow(QMainWindow):
         self.stage_stack.setCurrentIndex(0)
 
         if reset_prompt:
-            palette = extract_cover_palette(mix.cover_path)
-            self.prompt_edit.setPlainText(build_scene_prompt(mix.section_name, mix.bpm_label, palette))
-            self.template_name = "Исходный шаблон"
-            self.template_label.setText("Шаблон: исходный")
+            if self.visual_style_combo.currentData() is not None:
+                self._new_scene_template()
+            else:
+                palette = extract_cover_palette(mix.cover_path)
+                self.prompt_edit.setPlainText(build_scene_prompt(mix.section_name, mix.bpm_label, palette))
+                self.template_name = "Исходный шаблон"
+                self.template_label.setText("Шаблон: исходный")
         self.meta_label.setText(f"Аудио: {mix.audio_path.name}\nОбложка: {mix.cover_path.name}")
 
         cached_bg = _find_bundled_or_cached_bg(mix)

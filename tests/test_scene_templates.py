@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 import main
 from yb_video.scene_composer import CoverPalette
-from yb_video.scene_templates import SCENES, generate_scene_template
+from yb_video.scene_templates import ART_DIRECTIONS, generate_scene_template
 
 
 class TemplateTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class TemplateTests(unittest.TestCase):
     def test_prompts_keep_layout_constraints_and_use_cover_colors(self):
         palette = CoverPalette((0, 0, 0), (1, 1, 1), "cover-cyan", "cover-amber")
         previous = None
-        names = {name for name, *_ in SCENES}
+        names = {values[0] for values in ART_DIRECTIONS.values()}
         for _ in range(100):
             template = generate_scene_template("Afro dance", "125 BPM", palette, previous)
             self.assertIn(template.name, names)
@@ -44,6 +44,18 @@ class TemplateTests(unittest.TestCase):
              patch.object(main, "render_single_preview_frame", return_value=np.zeros((36, 64, 3), dtype=np.uint8)):
             return main.MainWindow()
 
+    def test_explicit_art_directions_change_medium_and_dominant_palette(self):
+        palette = CoverPalette((0, 0, 0), (1, 1, 1), "cover-cyan", "cover-amber")
+        prompts = []
+        for key, (name, direction, subject) in ART_DIRECTIONS.items():
+            template = generate_scene_template("Dance", "120 BPM", palette, style_key=key)
+            self.assertEqual(template.name, name)
+            self.assertIn(direction, template.prompt)
+            self.assertIn(subject, template.prompt)
+            self.assertIn("only as small accents", template.prompt)
+            prompts.append(template.prompt)
+        self.assertEqual(len(set(prompts)), len(ART_DIRECTIONS))
+
     def test_new_template_no_token_and_effect_changes_preserve_prompt(self):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
@@ -62,6 +74,17 @@ class TemplateTests(unittest.TestCase):
                     window._start_generation()
                 self.assertIsNone(window.worker)
                 self.assertIn("Токен", window.status_label.text())
+            finally:
+                window.close()
+
+    def test_selecting_art_style_changes_prompt_and_requests_new_background(self):
+        with tempfile.TemporaryDirectory() as temp:
+            window = self.make_window(Path(temp))
+            try:
+                window.visual_style_combo.setCurrentIndex(window.visual_style_combo.findData("paper"))
+                self.assertEqual(window.template_name, ART_DIRECTIONS["paper"][0])
+                self.assertIn("cut-paper", window.prompt_edit.toPlainText())
+                self.assertTrue(window.regen_ai_cb.isChecked())
             finally:
                 window.close()
 
