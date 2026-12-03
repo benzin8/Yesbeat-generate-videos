@@ -3,6 +3,7 @@ setlocal EnableExtensions
 chcp 65001 >nul
 set "PYTHONIOENCODING=utf-8"
 set "PYTHONUTF8=1"
+set "PY_BOOTSTRAP_DIR=%LOCALAPPDATA%\YesBeat\Python312"
 cd /d "%~dp0"
 
 echo ============================================================
@@ -15,13 +16,18 @@ if exist ".venv\Scripts\python.exe" goto :venv_ready
 call :find_python
 if defined PY_EXE goto :create_venv
 
-echo [INFO] Python 3.10+ not found. Installing Python 3.12 via winget...
-winget install -e --id Python.Python.3.12 --scope user --accept-package-agreements --accept-source-agreements
+echo [INFO] Python 3.10+ not found. Downloading Python from python.org...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install_python.ps1"
+if errorlevel 1 (
+    echo [ERROR] Automatic Python installation failed. See the message above.
+    pause
+    exit /b 1
+)
 call :find_python
 if defined PY_EXE goto :create_venv
 
 echo [ERROR] Could not find or install Python 3.10+.
-echo Install Python 3.12 from https://www.python.org/downloads/ and re-run this file.
+echo See "%LOCALAPPDATA%\YesBeat\python-install.log" for installation details.
 pause
 exit /b 1
 
@@ -64,6 +70,13 @@ exit /b 0
 
 :find_python
 set "PY_EXE="
+if exist "%PY_BOOTSTRAP_DIR%\python.exe" (
+    "%PY_BOOTSTRAP_DIR%\python.exe" -c "import sys, venv, ensurepip; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+    if not errorlevel 1 (
+        set "PY_EXE=%PY_BOOTSTRAP_DIR%\python.exe"
+        exit /b 0
+    )
+)
 py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
 if not errorlevel 1 (
     for /f "delims=" %%P in ('py -3 -c "import sys; print(sys.executable)"') do set "PY_EXE=%%P"
