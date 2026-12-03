@@ -42,11 +42,11 @@ if not errorlevel 1 (
 REM Fallback: download ZIP directly from GitHub without needing Git installed!
 echo [GitHub] Downloading archive %REPO_ZIP% ...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$ErrorActionPreference = 'Stop'; " ^
+  "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; " ^
   "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " ^
   "$zip = Join-Path $env:TEMP ('yb_gh_' + [guid]::NewGuid().ToString('N') + '.zip'); " ^
   "$ext = Join-Path $env:TEMP ('yb_gh_ext_' + [guid]::NewGuid().ToString('N')); " ^
-  "Invoke-WebRequest -Uri '%REPO_ZIP%' -OutFile $zip -UseBasicParsing; " ^
+  "if (Get-Command curl.exe -ErrorAction SilentlyContinue) { & curl.exe -fSL '%REPO_ZIP%' -o $zip } else { Invoke-WebRequest -Uri '%REPO_ZIP%' -OutFile $zip -UseBasicParsing }; " ^
   "Expand-Archive -LiteralPath $zip -DestinationPath $ext -Force; " ^
   "$inner = Get-ChildItem -LiteralPath $ext -Directory | Select-Object -First 1; " ^
   "if (-not (Test-Path -LiteralPath '%TARGET_DIR%')) { New-Item -ItemType Directory -Force -Path '%TARGET_DIR%' | Out-Null }; " ^
